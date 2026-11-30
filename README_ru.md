@@ -85,7 +85,7 @@ pip install airflow-provider-cian
 
 За **пустой день** (Cian вернул `reports: []`) оператор **не создаёт файл** и возвращает `None`. Airflow не пишет XCom для `None`, поэтому пустой день просто выпадает из списка результатов mapped-таска `collect` — ни одного downstream mapped-инстанса за него не создаётся.
 
-> **Ломающее изменение (unreleased):** раньше `execute()` возвращал путь как обычную строку `str`. Теперь возвращается `dict | None`. DAG-и (и потребители XCom), читавшие результат `collect` как строку, должны разворачивать `item["path"]`.
+> **Ломающее изменение (0.4.0):** раньше `execute()` возвращал путь как обычную строку `str`. Теперь возвращается `dict | None`. DAG-и (и потребители XCom), читавшие результат `collect` как строку, должны разворачивать `item["path"]`.
 
 **Предупреждение автору DAG — `items or []`:** любой агрегатор, потребляющий собранный список, ОБЯЗАН начинаться с `items = list(items or [])`. Когда пуст **весь период**, ни один mapped-инстанс не пишет XCom, и Airflow отдаёт агрегатору `None`, а не `[]` — наивный `len(items)` упадёт с `TypeError`.
 
@@ -236,7 +236,7 @@ def cian_reports():
         ]
 
     # Подключите заливку здесь (закомментировано — это заготовка-шаблон):
-    # LocalFilesystemToS3Operator.partial(...).expand_kwargs(to_s3_params(collected))
+    # uploaded = LocalFilesystemToS3Operator.partial(...).expand_kwargs(to_s3_params(collected))
 
     def cleanup(ti, **ctx):
         # xcom_pull на mapped-таске возвращает list-подобный объект из
@@ -248,7 +248,11 @@ def cian_reports():
             if path and os.path.exists(path):
                 os.remove(path)
 
-    collected >> PythonOperator(task_id="cleanup", python_callable=cleanup, trigger_rule="all_done")
+    cleanup_task = PythonOperator(task_id="cleanup", python_callable=cleanup, trigger_rule="all_done")
+    collected >> cleanup_task
+    # Если заливка включена, cleanup должен дождаться и её, иначе файл может
+    # быть удалён раньше, чем загрузится:
+    # uploaded >> cleanup_task
 
 cian_reports()
 ```

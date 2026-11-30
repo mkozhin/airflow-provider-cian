@@ -1,10 +1,12 @@
 # Changelog
 
-## [0.6.0] - Unreleased
+## [0.6.0] - 2026-11-30
 
 - Fixed: operators in different DAGs with the same `base_dir`, cabinet and `run_id` (`run_id` is unique only within one DAG) wrote into the same directory: files for the same date overwrote each other, and the stale-file removal before the API request could delete the other DAG's file
 - **BREAKING**: the local output path now includes the DAG id: `{base_dir}/{dag_id}/{cabinet_id}/{run_id}/{date}.{ext}`. This changes the `path` value in the operator result; code that builds or parses the path itself must use `path` from the result instead. Dots in `dag_id` are kept, other characters except letters, digits, `_` and `-` are replaced with `_`. An operator created inside a task and called through `.execute()` gets `adhoc_<owner>` as this segment, where `<owner>` is the operator's own `owner` argument (by default the Airflow `[operators] default_owner` setting, normally `airflow`), not the `owner` from the DAG's `default_args`. File contents are unchanged
 - Changed: a `dag_id` equal to `.` or `..`, or containing a newline, now raises `AirflowException` before any API request
+- Changed: example DAGs — `cleanup` removes every run directory found in the returned paths instead of a single one; in the v1 and multi-account examples it now also waits for the GCS upload; the v2 example adds `DAG_ID` to `base_dir`. DAGs copied from earlier examples should be updated the same way
+- Fixed: the example DAG template in the READMEs now shows that `cleanup` must wait for the upload once it is enabled, so a file cannot be removed before it is uploaded
 
 ## [0.5.1] - 2026-07-24
 

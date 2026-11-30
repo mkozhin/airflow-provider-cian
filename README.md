@@ -86,7 +86,7 @@ For a day **with data**, the operator writes the file and returns a self-describ
 
 For an **empty day** (Cian returned `reports: []`), the operator writes **no file** and returns `None`. Airflow does not push an XCom for `None`, so an empty day simply drops out of the `collect` mapped task's result list — no downstream mapped instance is created for it.
 
-> **Breaking change (unreleased):** `execute()` previously returned the path as a plain `str`. It now returns `dict | None`. DAGs (or XCom consumers) that read the `collect` result as a string must unwrap `item["path"]`.
+> **Breaking change (0.4.0):** `execute()` previously returned the path as a plain `str`. It now returns `dict | None`. DAGs (or XCom consumers) that read the `collect` result as a string must unwrap `item["path"]`.
 
 **DAG author warning — `items or []`:** any aggregator that consumes the collected list MUST start with `items = list(items or [])`. When the **entire period** is empty, no mapped instance writes an XCom and Airflow hands the aggregator `None`, not `[]` — a naive `len(items)` would raise `TypeError`.
 
@@ -237,7 +237,7 @@ def cian_reports():
         ]
 
     # Wire the upload here (left commented — this is a template stub):
-    # LocalFilesystemToS3Operator.partial(...).expand_kwargs(to_s3_params(collected))
+    # uploaded = LocalFilesystemToS3Operator.partial(...).expand_kwargs(to_s3_params(collected))
 
     def cleanup(ti, **ctx):
         # xcom_pull on a mapped task returns a list-like of the per-day
@@ -249,7 +249,11 @@ def cian_reports():
             if path and os.path.exists(path):
                 os.remove(path)
 
-    collected >> PythonOperator(task_id="cleanup", python_callable=cleanup, trigger_rule="all_done")
+    cleanup_task = PythonOperator(task_id="cleanup", python_callable=cleanup, trigger_rule="all_done")
+    collected >> cleanup_task
+    # With the upload enabled, cleanup must also wait for it, otherwise a file
+    # can be removed before it is uploaded:
+    # uploaded >> cleanup_task
 
 cian_reports()
 ```
