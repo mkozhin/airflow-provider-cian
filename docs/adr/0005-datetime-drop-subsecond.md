@@ -12,7 +12,7 @@ Cian API отдаёт время звонка с **нестабильной ра
 
 ## Контекст и обоснование
 
-**Первопричина.** Прод-инцидент: DAG `osnova_cian`, run `scheduled__2026-07-23T02:20:00+00:00`, таск `cabinet_100986436.collect` (map_index=0), три попытки — все упали:
+**Первопричина.** Прод-инцидент: DAG `dag_a`, run `scheduled__2026-07-23T02:20:00+00:00`, таск `cabinet_123456789.collect` (map_index=0), три попытки — все упали:
 
 ```
 File ".../airflow_provider_cian/operators/builder_reports.py", line 157, in _enrich

@@ -238,8 +238,8 @@ class TestEnrich:
             ("2026-06-03T10:43:22.12345+03:00", "2026-06-03T10:43:22+03:00"),
             ("2026-06-03T10:43:22.123456+03:00", "2026-06-03T10:43:22+03:00"),
             ("2026-06-03T10:43:22.1234567+03:00", "2026-06-03T10:43:22+03:00"),
-            # the exact value that killed a prod task: DAG `osnova_cian`, run
-            # `scheduled__2026-07-23T02:20:00+00:00`, task `cabinet_100986436.collect`
+            # the exact value that killed a prod task: DAG `dag_a`, run
+            # `scheduled__2026-07-23T02:20:00+00:00`, task `cabinet_123456789.collect`
             ("2026-07-23T18:14:20.86363+03:00", "2026-07-23T18:14:20+03:00"),
             # "," is the other ISO-8601 fraction separator (3.10 rejects it as well)
             ("2026-06-03T10:43:22,86363+03:00", "2026-06-03T10:43:22+03:00"),
