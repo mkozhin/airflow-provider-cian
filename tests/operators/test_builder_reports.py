@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from airflow.exceptions import AirflowException
-from airflow.models import Connection
+from airflow.models import DAG, Connection
 
 from airflow_provider_cian.accounts import Account
 from airflow_provider_cian.operators.builder_reports import (
@@ -18,11 +18,14 @@ from airflow_provider_cian.operators.builder_reports import (
     _SNAPSHOT_FIELD,
 )
 
+_UNUSABLE_DAG_IDS = [".", "..", "dag_a\n"]
+
 
 def _make_operator(
     tmp_dir: str,
     output_format: str = "json",
     add_snapshot_ts: bool = False,
+    **kwargs,
 ) -> CianBuilderReportsOperator:
     return CianBuilderReportsOperator(
         task_id="test_collect",
@@ -31,7 +34,12 @@ def _make_operator(
         base_dir=tmp_dir,
         output_format=output_format,
         add_snapshot_ts=add_snapshot_ts,
+        **kwargs,
     )
+
+
+def _make_dag(dag_id: str) -> DAG:
+    return DAG(dag_id, schedule=None, start_date=datetime(2024, 1, 1))
 
 
 def _make_context(run_id: str = "scheduled__2024-01-15T00:00:00+00:00") -> dict:
@@ -110,6 +118,35 @@ class TestBuildPath:
         path1 = op._build_path("run-1", "msk")
         path2 = op._build_path("run-2", "msk")
         assert os.path.dirname(path1) != os.path.dirname(path2)
+
+    def test_path_segments(self, tmp_path):
+        op = _make_operator(str(tmp_path), dag=_make_dag("dag_a"))
+        path = op._build_path("manual__2026-01-01T05:40:00.123+00:00", "msk")
+        assert os.path.relpath(path, tmp_path).split(os.sep) == [
+            "dag_a",
+            "msk",
+            "manual__2026-01-01T05_40_00_123_00_00",
+            "2024-01-15.json",
+        ]
+
+    def test_dots_in_dag_id_are_kept(self, tmp_path):
+        dotted = _make_operator(str(tmp_path), dag=_make_dag("a.b"))
+        underscored = _make_operator(str(tmp_path), dag=_make_dag("a_b"))
+        path1 = dotted._build_path("run-1", "msk")
+        path2 = underscored._build_path("run-1", "msk")
+        assert os.path.dirname(path1) != os.path.dirname(path2)
+        assert os.path.relpath(path1, tmp_path).split(os.sep)[0] == "a.b"
+
+    def test_operator_without_dag_uses_sanitized_adhoc_id(self, tmp_path):
+        op = _make_operator(str(tmp_path), owner="a b/c")
+        path = op._build_path("run-1", "msk")
+        assert os.path.relpath(path, tmp_path).split(os.sep)[0] == "adhoc_a_b_c"
+
+    @pytest.mark.parametrize("dag_id", _UNUSABLE_DAG_IDS)
+    def test_unusable_dag_id_raises(self, tmp_path, dag_id):
+        op = _make_operator(str(tmp_path), dag=_make_dag(dag_id))
+        with pytest.raises(AirflowException, match="dag_id"):
+            op._build_path("run-1", "msk")
 
 
 class TestEnrich:
@@ -459,6 +496,32 @@ class TestExecute:
         assert result["date"] == op.date
         assert os.path.exists(result["path"])
         assert result["path"].endswith(".json")
+
+    @pytest.mark.parametrize("dag_id", _UNUSABLE_DAG_IDS)
+    def test_unusable_dag_id_raises_before_hook_is_created(self, tmp_path, dag_id):
+        op = _make_operator(str(tmp_path), dag=_make_dag(dag_id), account_id="msk")
+        with patch(
+            "airflow_provider_cian.operators.builder_reports.CianHook"
+        ) as hook_cls:
+            with pytest.raises(AirflowException, match="dag_id"):
+                op.execute(_make_context())
+        hook_cls.assert_not_called()
+
+    def test_same_run_in_different_dags_does_not_share_files(self, tmp_path):
+        hook = _make_hook_mock(_sample_records())
+        paths = []
+        with patch(
+            "airflow_provider_cian.operators.builder_reports.CianHook",
+            return_value=hook,
+        ):
+            for dag_id in ("dag_a", "dag_b"):
+                op = _make_operator(
+                    str(tmp_path), dag=_make_dag(dag_id), account_id="msk"
+                )
+                paths.append(op.execute(_make_context("run-1"))["path"])
+
+        assert os.path.dirname(paths[0]) != os.path.dirname(paths[1])
+        assert all(os.path.exists(p) for p in paths)
 
     def test_idempotent_retry_deletes_old_file(self, tmp_path):
         op = _make_operator(str(tmp_path))

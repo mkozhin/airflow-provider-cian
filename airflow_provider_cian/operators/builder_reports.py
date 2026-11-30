@@ -15,6 +15,10 @@ from airflow_provider_cian.hooks.cian import CianHook
 _MSK = timezone(timedelta(hours=3))
 _OUTPUT_FORMATS = ("json", "csv")
 
+# Dots survive on purpose (unlike sanitize_id): DAG ids "a.b" and "a_b" must not
+# share a directory.
+_DAG_ID_UNSAFE_RE = re.compile(r"[^\w.-]")
+
 # Cian sends sub-second digits at an unstable precision, which fromisoformat()
 # rejects before Python 3.11 — that killed a prod task, and nothing downstream reads
 # the fraction, so it is dropped. Bounded on both sides (leading date + HH:MM:SS
@@ -121,11 +125,14 @@ class CianBuilderReportsOperator(BaseOperator):
         # Validate `date` FIRST — it is a template field that lands verbatim in the
         # output filename (`_build_path`), BQ partition names ($YYYYMMDD) and S3
         # _year=/_month=/_day= paths, so it is contractually required to be a
-        # zero-padded ISO date. This is also the only unsanitized path component
-        # (run_id/cabinet_id are sanitized), so the shape check closes path
-        # traversal via `date` too. ASCII [0-9] (not \d, which is Unicode-aware
-        # and would accept full-width digits); isinstance guards non-str/None;
-        # strptime rejects calendar-impossible dates (2026-13-45, 2024-02-30).
+        # zero-padded ISO date. It also lands in the path unsanitized, so the shape
+        # check closes path traversal via `date` too (run_id/cabinet_id are
+        # sanitized; the dag_id segment keeps dots and is kept inside `base_dir`
+        # because `_build_path` neutralises separators with `_DAG_ID_UNSAFE_RE`
+        # and `_validate_dag_id` rejects ".", ".." and newlines). ASCII [0-9]
+        # (not \d, which is Unicode-aware and would accept full-width digits);
+        # isinstance guards non-str/None; strptime rejects calendar-impossible
+        # dates (2026-13-45, 2024-02-30).
         if not (isinstance(self.date, str)
                 and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", self.date)):
             raise AirflowException(
@@ -137,6 +144,8 @@ class CianBuilderReportsOperator(BaseOperator):
             raise AirflowException(
                 f"date must be a valid calendar date (YYYY-MM-DD), got {self.date!r}"
             ) from e
+
+        self._validate_dag_id()
 
         snapshot_ts = (
             context["dag_run"].start_date.strftime("%Y-%m-%dT%H:%M:%S")
@@ -178,10 +187,26 @@ class CianBuilderReportsOperator(BaseOperator):
 
         return {"date": self.date, "path": output_path}
 
+    def _validate_dag_id(self) -> None:
+        """Reject a ``dag_id`` that cannot be used as its own directory name.
+
+        "." and ".." would escape ``base_dir``. Airflow accepts a trailing newline
+        in a DAG id, and replacing it with "_" would merge two DAGs into one
+        directory.
+        """
+        if self.dag_id in (".", "..") or "\n" in self.dag_id:
+            raise AirflowException(
+                f"dag_id cannot be used as a directory name: {self.dag_id!r}"
+            )
+
     def _build_path(self, run_id: str, cabinet_id: str) -> str:
+        self._validate_dag_id()
+        safe_dag_id = _DAG_ID_UNSAFE_RE.sub("_", self.dag_id)
         safe_run_id = sanitize_id(run_id)
         ext = "json" if self.output_format == "json" else "csv"
-        return os.path.join(self.base_dir, cabinet_id, safe_run_id, f"{self.date}.{ext}")
+        return os.path.join(
+            self.base_dir, safe_dag_id, cabinet_id, safe_run_id, f"{self.date}.{ext}"
+        )
 
     def _enrich(
         self, records: list[dict], hook: CianHook, account_id: str, snapshot_ts: str | None = None
