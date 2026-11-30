@@ -81,7 +81,7 @@ The token source is controlled **solely by `account_id`** on the operator — no
 For a day **with data**, the operator writes the file and returns a self-describing dict, pushed to the `return_value` XCom:
 
 ```python
-{"date": "2026-07-01", "path": "/tmp/cian/<account_id>/<run_id>/2026-07-01.json"}
+{"date": "2026-07-01", "path": "/tmp/cian/<dag_id>/<account_id>/<run_id>/2026-07-01.json"}
 ```
 
 For an **empty day** (Cian returned `reports: []`), the operator writes **no file** and returns `None`. Airflow does not push an XCom for `None`, so an empty day simply drops out of the `collect` mapped task's result list — no downstream mapped instance is created for it.
@@ -94,15 +94,28 @@ For an **empty day** (Cian returned `reports: []`), the operator writes **no fil
 
 **Broken API response.** A 200 response without `result.reports` (or with a non-list there) now **fails** the task with `AirflowException` instead of being silently treated as an empty day.
 
-The output file path always contains the cabinet segment (the sanitized Account ID):
+The operator does not delete the files it writes (a retry only removes or overwrites the file for its own date). Take file paths from the `path` field of the result instead of building them yourself.
+
+The output file path always contains the DAG segment (`dag_id`) and the cabinet segment (the sanitized Account ID):
 
 | `account_id` | `conn.login` | Path |
 |---|---|---|
 | not set | not set | **error** — `AirflowException` (Account ID is required) |
-| not set | `"123"` | `{base_dir}/123/{run_id}/{date}.{ext}` |
-| `"123"` | any | `{base_dir}/123/{run_id}/{date}.{ext}` |
+| not set | `"123"` | `{base_dir}/{dag_id}/123/{run_id}/{date}.{ext}` |
+| `"123"` | any | `{base_dir}/{dag_id}/123/{run_id}/{date}.{ext}` |
 
 In single-account mode, `Login` on the connection is **required** and supplies the Account ID for both the file path and the `account_id` field. If neither `account_id` nor `Login` is set, the task fails with `AirflowException` before any API request.
+
+Path segments:
+
+- `{dag_id}` — the operator's `dag_id`; every character except letters, digits, `_`, `-` and `.` is replaced with `_`. Dots are kept, so DAGs `a.b` and `a_b` get different directories. A `dag_id` equal to `.` or `..`, or containing a newline, fails the task with `AirflowException` before any API request.
+- cabinet segment and `{run_id}` — every character except letters, digits, `_` and `-` (dots included) is replaced with `_`.
+
+Known limitations:
+
+- two `collect` tasks of the same DAG with the same `base_dir` and cabinet share a directory;
+- so do `run_id` values that differ only in replaced characters (`manual.day` / `manual_day`);
+- an operator created inside a task and called through `.execute()` has no DAG: its segment is `adhoc_<owner>` instead of the `dag_id`, so every such DAG needs its own `base_dir`. `<owner>` is the operator's own `owner` argument (by default the Airflow `[operators] default_owner` setting, normally `airflow`), not the `owner` from the DAG's `default_args`.
 
 ### Output Schema
 

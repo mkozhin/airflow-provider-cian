@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.0] - Unreleased
+
+- Fixed: operators in different DAGs with the same `base_dir`, cabinet and `run_id` (`run_id` is unique only within one DAG) wrote into the same directory: files for the same date overwrote each other, and the stale-file removal before the API request could delete the other DAG's file
+- **BREAKING**: the local output path now includes the DAG id: `{base_dir}/{dag_id}/{cabinet_id}/{run_id}/{date}.{ext}`. This changes the `path` value in the operator result; code that builds or parses the path itself must use `path` from the result instead. Dots in `dag_id` are kept, other characters except letters, digits, `_` and `-` are replaced with `_`. An operator created inside a task and called through `.execute()` gets `adhoc_<owner>` as this segment, where `<owner>` is the operator's own `owner` argument (by default the Airflow `[operators] default_owner` setting, normally `airflow`), not the `owner` from the DAG's `default_args`. File contents are unchanged
+- Changed: a `dag_id` equal to `.` or `..`, or containing a newline, now raises `AirflowException` before any API request
+
 ## [0.5.1] - 2026-07-24
 
 - Fixed: the task no longer fails with `ValueError: Invalid isoformat string` on records whose timestamp carries an unusual number of sub-second digits (the production case had 5: `2026-07-23T18:14:20.86363+03:00`). The cause is `datetime.fromisoformat()` in CPython before 3.11, which accepts a fractional part of **only** 3 or 6 digits — any other precision raises; the Airflow worker runs Python 3.10, and the provider still supports `>=3.10`
