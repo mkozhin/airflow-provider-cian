@@ -145,6 +145,9 @@ class TestCabinetIndependence:
             cleanup_up = dag_obj.get_task(p + "cleanup").upstream_task_ids
             assert p + "load_bq" in cleanup_up
             assert p + "upload_s3" in cleanup_up
+            assert p + "upload_gcs" in cleanup_up
+            # direct edge from collect: cleanup takes its paths from that XCom
+            assert p + "collect" in cleanup_up
             # every upstream is inside this cabinet
             assert all(u.startswith(p) for u in cleanup_up), cleanup_up
 

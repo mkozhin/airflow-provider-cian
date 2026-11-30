@@ -12,18 +12,26 @@ ensure_gcs_bucket ─┘
 Внутри каждого `TaskGroup` (`cabinet_{cabinet_id}`):
 
 ```
-collect (×N дат) → upload_gcs → load_bq
-                 ↘ upload_s3
-                                → cleanup
+collect (×N дат) → upload_gcs → load_bq    ↘
+                 ↘ upload_s3                 → cleanup
 ```
+
+`cleanup` — прямой downstream всех трёх заливок: `upload_gcs`, `load_bq`, `upload_s3`.
+Без прямой связи с `upload_gcs` при падении одной mapped-загрузки `load_bq` сразу
+получает `upstream_failed`, и `cleanup` мог бы удалить файлы, пока остальные
+загрузки их читают.
 
 ## Каждый кабинет
 
-- хранит файлы в отдельной папке: `{BASE_DIR}/{cabinet_id}/{run_id}/{date}.json`
+- хранит файлы в отдельной папке: `{BASE_DIR}/{dag_id}/{cabinet_id}/{run_id}/{date}.json`
 - кладёт промежуточные файлы в GCS: `{GCS_PREFIX}/{cabinet_id}/{run_id}/{date}.json`
 - загружает в отдельную BQ таблицу: `{BQ_TABLE}_{cabinet_id}${YYYYMMDD}`
 - кладёт в S3: `{S3_PREFIX}/{cabinet_id}/_year=.../_month=.../_day=.../_date=.../{date}.json`
-- чистит только свою папку после завершения загрузок
+- после завершения загрузок удаляет только свои папки — те, что видны в путях,
+  которые вернул `collect`
+
+В ключах GCS и S3 нет `dag_id`: каждой копии этого DAG нужны свои `GCS_PREFIX`
+и `S3_PREFIX`, иначе копии перезапишут объекты друг друга.
 
 ## Пустой день
 
@@ -219,14 +227,11 @@ def cian_to_bq_and_s3_multi_account():
         return params
 
     @task(trigger_rule="all_done")
-    def cleanup(items: list[dict] | None, cabinet_id: str, **context) -> None:
-        if not items:
-            return
-        sid = sanitize_id(context["run_id"])
-        run_dir = os.path.join(BASE_DIR, cabinet_id, sid)
-        if not os.path.isdir(run_dir):
-            return
-        shutil.rmtree(run_dir)
+    def cleanup(items: list[dict] | None) -> None:
+        # items равен None, если весь период пуст
+        for run_dir in {os.path.dirname(it["path"]) for it in items or []}:
+            if os.path.isdir(run_dir):
+                shutil.rmtree(run_dir)
 
     def make_cabinet_group(account: Account, dates, bucket_ready) -> None:
         cab_id = account.id
@@ -271,7 +276,7 @@ def cian_to_bq_and_s3_multi_account():
             s3_done  = upload_s3.expand_kwargs(s3_params)
 
             bucket_ready >> gcs_done >> bq_done
-            [bq_done, s3_done] >> cleanup(collected, cabinet_id=cab_id)
+            [gcs_done, bq_done, s3_done] >> cleanup(collected)
 
     accounts     = list_accounts(CIAN_CONN_ID)
     dates        = get_dates()

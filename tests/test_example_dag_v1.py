@@ -13,6 +13,10 @@ with the shared provider stubs (see tests/example_stubs.py).
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
+import pytest
+
 from airflow_provider_cian.operators.builder_reports import _CSV_FIELDS
 from tests.example_stubs import get_dag_obj, import_dag_module
 
@@ -163,25 +167,45 @@ class TestV1BqSchema:
 
 
 class TestV1Cleanup:
-    """cleanup must tolerate an empty mapped result (None / [])."""
+    """cleanup removes the folders of the paths ``collect`` returned."""
 
-    def test_cleanup_none_does_not_raise(self):
+    @staticmethod
+    def _make_run_dir(root, *segments):
+        run_dir = root.joinpath(*segments)
+        run_dir.mkdir(parents=True)
+        (run_dir / "2024-01-01.json").write_text("{}")
+        return run_dir
+
+    @staticmethod
+    def _item(run_dir):
+        return {"date": "2024-01-01", "path": str(run_dir / "2024-01-01.json")}
+
+    @pytest.mark.parametrize("items", [None, []])
+    def test_cleanup_empty_input_removes_nothing(self, items):
         mod = _import_dag_module()
         cleanup = _get_callable(mod, "cleanup")
-        assert cleanup(None) is None
+        with patch.object(mod.shutil, "rmtree") as rmtree:
+            assert cleanup(items) is None
+        rmtree.assert_not_called()
 
-    def test_cleanup_empty_list_does_not_raise(self):
+    def test_cleanup_removes_every_dir_from_items(self, tmp_path):
         mod = _import_dag_module()
         cleanup = _get_callable(mod, "cleanup")
-        assert cleanup([]) is None
+        first = self._make_run_dir(tmp_path, "run1")
+        second = self._make_run_dir(tmp_path, "dag_a", "run1")
+        foreign = self._make_run_dir(tmp_path, "dag_b", "run1")
 
-    def test_cleanup_removes_run_dir(self, tmp_path):
+        cleanup([self._item(first), self._item(second)])
+
+        assert not first.exists()
+        assert not second.exists()
+        assert (foreign / "2024-01-01.json").exists()
+
+    def test_cleanup_missing_dir_does_not_raise(self, tmp_path):
         mod = _import_dag_module()
         cleanup = _get_callable(mod, "cleanup")
-        run_dir = tmp_path / "run1"
-        run_dir.mkdir()
-        f = run_dir / "2024-01-01.json"
-        f.write_text("{}")
-        items = [{"date": "2024-01-01", "path": str(f)}]
-        cleanup(items)
-        assert not run_dir.exists()
+        sibling = self._make_run_dir(tmp_path, "dag_b", "run1")
+
+        cleanup([self._item(tmp_path / "dag_a" / "run1")])
+
+        assert (sibling / "2024-01-01.json").exists()

@@ -95,6 +95,9 @@ class TestDependencyEdges:
         cleanup_up = dag_obj.get_task("cleanup").upstream_task_ids
         assert "load_bq" in cleanup_up
         assert "upload_s3" in cleanup_up
+        assert "upload_gcs" in cleanup_up
+        # direct edge from collect: cleanup takes its paths from that XCom
+        assert "collect" in cleanup_up
 
     def test_cleanup_has_no_downstream(self, dag_obj):
         assert dag_obj.get_task("cleanup").downstream_task_ids == set()

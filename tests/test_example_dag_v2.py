@@ -11,8 +11,15 @@ with the shared provider stubs (see tests/example_stubs.py).
 
 from __future__ import annotations
 
+import os
 from unittest.mock import MagicMock, patch
 
+import pytest
+from airflow.hooks.base import BaseHook
+from airflow.models import Connection
+from airflow.models.baseoperator import DEFAULT_OWNER
+
+from airflow_provider_cian.operators import builder_reports
 from airflow_provider_cian.operators.builder_reports import _CSV_FIELDS
 from tests.example_stubs import get_dag_obj, import_dag_module
 
@@ -79,36 +86,93 @@ class TestV2BqSchema:
 
 
 class TestV2Cleanup:
-    """cleanup must tolerate an empty mapped result (None / [])."""
+    """cleanup removes the folders of the paths ``process_date`` returned."""
 
-    def test_cleanup_none_does_not_raise(self):
+    @staticmethod
+    def _make_run_dir(root, *segments):
+        run_dir = root.joinpath(*segments)
+        run_dir.mkdir(parents=True)
+        (run_dir / "2024-01-01.json").write_text("{}")
+        return run_dir
+
+    @pytest.mark.parametrize("paths", [None, []])
+    def test_cleanup_empty_input_removes_nothing(self, paths):
         mod = _import_dag_module()
         cleanup = _get_callable(mod, "cleanup")
-        # Must not raise (empty period → mapped output is None).
-        assert cleanup(None) is None
+        with patch.object(mod.shutil, "rmtree") as rmtree:
+            assert cleanup(paths) is None
+        rmtree.assert_not_called()
 
-    def test_cleanup_empty_list_does_not_raise(self):
+    def test_cleanup_removes_every_dir_from_paths(self, tmp_path):
         mod = _import_dag_module()
         cleanup = _get_callable(mod, "cleanup")
-        assert cleanup([]) is None
+        first = self._make_run_dir(tmp_path, "run1")
+        second = self._make_run_dir(tmp_path, "dag_a", "run1")
+        foreign = self._make_run_dir(tmp_path, "dag_b", "run1")
 
-    def test_cleanup_removes_run_dir(self, tmp_path):
-        """The positive path: cleanup removes the run dir of the given paths."""
+        cleanup([str(first / "2024-01-01.json"), str(second / "2024-01-01.json")])
+
+        assert not first.exists()
+        assert not second.exists()
+        assert (foreign / "2024-01-01.json").exists()
+
+    def test_cleanup_missing_dir_does_not_raise(self, tmp_path):
         mod = _import_dag_module()
         cleanup = _get_callable(mod, "cleanup")
+        sibling = self._make_run_dir(tmp_path, "dag_b", "run1")
 
-        run_dir = tmp_path / "run1"
-        run_dir.mkdir()
-        f = run_dir / "2024-01-01.json"
-        f.write_text("{}")
+        cleanup([str(tmp_path / "dag_a" / "run1" / "2024-01-01.json")])
 
-        # process_date returns local path strings; cleanup deletes their run dir.
-        cleanup([str(f)])
-        assert not run_dir.exists()
+        assert (sibling / "2024-01-01.json").exists()
+
+
+class TestV2CleanupWiring:
+    """cleanup runs after process_date, in any outcome, on its returned paths."""
+
+    def test_cleanup_runs_after_process_date(self):
+        cleanup = _get_dag_obj(_import_dag_module()).get_task("cleanup")
+        assert cleanup.upstream_task_ids == {"process_date"}
+        assert cleanup.trigger_rule == "all_done"
+
+    def test_cleanup_receives_process_date_output(self):
+        cleanup = _get_dag_obj(_import_dag_module()).get_task("cleanup")
+        (paths,) = cleanup.op_args
+        assert paths.operator.task_id == "process_date"
 
 
 class TestV2ProcessDate:
     """process_date behaviour for empty vs non-empty days."""
+
+    def test_real_operator_writes_under_dag_id_and_adhoc_segment(self, tmp_path):
+        """The operator is not mocked: only the API, connection and uploads are."""
+        mod = _import_dag_module()
+        process_date = _get_callable(mod, "process_date")
+
+        hook = MagicMock(name="CianHook")
+        hook.return_value.get_builder_reports.return_value = [
+            {"id": 1, "newbuildingId": 10, "date": "2024-01-01T10:00:00"}
+        ]
+        hook.return_value.get_newbuilding_name.return_value = "name"
+        connection = Connection(conn_id=mod.CIAN_CONN_ID, conn_type="http", login="123")
+
+        with patch.object(mod, "BASE_DIR", str(tmp_path)), \
+             patch.object(builder_reports, "CianHook", hook), \
+             patch.object(BaseHook, "get_connection", return_value=connection), \
+             patch.object(mod, "GCSHook"), \
+             patch.object(mod, "BigQueryHook"), \
+             patch.object(mod, "S3Hook"):
+            result = process_date(date="2024-01-01", run_id="run1")
+
+        # The configured owner may hold characters the operator replaces.
+        owner_segment = builder_reports._DAG_ID_UNSAFE_RE.sub("_", f"adhoc_{DEFAULT_OWNER}")
+        assert os.path.relpath(result, tmp_path).split(os.sep) == [
+            mod.DAG_ID,
+            owner_segment,
+            "123",
+            "run1",
+            "2024-01-01.json",
+        ]
+        assert os.path.isfile(result)
 
     def test_empty_day_skips_all_uploads(self):
         """When execute() returns None, no GCS/BigQuery/S3 upload happens."""
@@ -157,6 +221,10 @@ class TestV2ProcessDate:
             result = process_date(date="2024-01-01", run_id="run1")
 
         assert result == local_path
+
+        # The operator has no DAG here, so the DAG name goes in through base_dir.
+        assert op_cls.call_args.kwargs["base_dir"] == os.path.join(mod.BASE_DIR, mod.DAG_ID)
+        assert _get_dag_obj(mod).dag_id == mod.DAG_ID
 
         # All three uploads happened.
         gcs_hook.assert_called_once()

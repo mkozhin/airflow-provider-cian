@@ -6,6 +6,8 @@ import importlib
 import sys
 from unittest.mock import patch
 
+import pytest
+
 from airflow_provider_cian.accounts import Account
 from airflow_provider_cian.operators.builder_reports import _CSV_FIELDS
 from tests.example_stubs import _make_provider_stubs, get_dag_obj, import_dag_module
@@ -218,58 +220,48 @@ class TestMultiAccountAggregatorsWithData:
 
 
 class TestMultiAccountCleanup:
-    """cleanup must tolerate an empty mapped result (None / [])."""
+    """cleanup removes the folders of the paths ``collect`` returned."""
 
-    def test_cleanup_none_does_not_raise(self):
-        mod = _import_dag_module([Account(id="aa")])
-        cleanup = _get_cabinet_callable(mod, "aa", "cleanup")
-        assert cleanup(None, cabinet_id="aa", run_id="run1") is None
-
-    def test_cleanup_empty_list_does_not_raise(self):
-        mod = _import_dag_module([Account(id="aa")])
-        cleanup = _get_cabinet_callable(mod, "aa", "cleanup")
-        assert cleanup([], cabinet_id="aa", run_id="run1") is None
-
-    def test_cleanup_removes_run_dir(self, tmp_path):
-        """The positive path: shutil.rmtree removes BASE_DIR/cabinet_id/sid."""
-        mod = _import_dag_module([Account(id="aa")])
-        cleanup = _get_cabinet_callable(mod, "aa", "cleanup")
-
-        run_dir = tmp_path / "aa" / "run1"
+    @staticmethod
+    def _make_run_dir(root, *segments):
+        run_dir = root.joinpath(*segments)
         run_dir.mkdir(parents=True)
         (run_dir / "2024-01-01.json").write_text("{}")
+        return run_dir
 
-        items = [{"date": "2024-01-01", "path": str(run_dir / "2024-01-01.json")}]
-        # cleanup derives run_dir from the module-level BASE_DIR, so patch it.
-        with patch.object(mod, "BASE_DIR", str(tmp_path)):
-            cleanup(items, cabinet_id="aa", run_id="run1")
+    @staticmethod
+    def _item(run_dir):
+        return {"date": "2024-01-01", "path": str(run_dir / "2024-01-01.json")}
 
-        assert not run_dir.exists()
-
-    def test_cleanup_sanitizes_run_id(self, tmp_path):
-        """cleanup targets the sanitized run dir: run_id "run.1" → "run_1".
-
-        Guards against a regression that used a raw run_id at this call site: the
-        sanitized "run_1" dir must be removed while a literal "run.1" dir is left
-        untouched.
-        """
+    @pytest.mark.parametrize("items", [None, []])
+    def test_cleanup_empty_input_removes_nothing(self, items):
         mod = _import_dag_module([Account(id="aa")])
         cleanup = _get_cabinet_callable(mod, "aa", "cleanup")
+        with patch.object(mod.shutil, "rmtree") as rmtree:
+            assert cleanup(items) is None
+        rmtree.assert_not_called()
 
-        sanitized_dir = tmp_path / "aa" / "run_1"
-        sanitized_dir.mkdir(parents=True)
-        (sanitized_dir / "2024-01-01.json").write_text("{}")
+    def test_cleanup_removes_every_dir_from_items(self, tmp_path):
+        mod = _import_dag_module([Account(id="aa")])
+        cleanup = _get_cabinet_callable(mod, "aa", "cleanup")
+        first = self._make_run_dir(tmp_path, "aa", "run1")
+        second = self._make_run_dir(tmp_path, "dag_a", "aa", "run1")
+        foreign = self._make_run_dir(tmp_path, "dag_b", "aa", "run1")
 
-        raw_dir = tmp_path / "aa" / "run.1"
-        raw_dir.mkdir(parents=True)
-        (raw_dir / "2024-01-01.json").write_text("{}")
+        cleanup([self._item(first), self._item(second)])
 
-        items = [{"date": "2024-01-01", "path": str(sanitized_dir / "2024-01-01.json")}]
-        with patch.object(mod, "BASE_DIR", str(tmp_path)):
-            cleanup(items, cabinet_id="aa", run_id="run.1")
+        assert not first.exists()
+        assert not second.exists()
+        assert (foreign / "2024-01-01.json").exists()
 
-        assert not sanitized_dir.exists()
-        assert raw_dir.exists()
+    def test_cleanup_missing_dir_does_not_raise(self, tmp_path):
+        mod = _import_dag_module([Account(id="aa")])
+        cleanup = _get_cabinet_callable(mod, "aa", "cleanup")
+        sibling = self._make_run_dir(tmp_path, "dag_b", "aa", "run1")
+
+        cleanup([self._item(tmp_path / "dag_a" / "aa" / "run1")])
+
+        assert (sibling / "2024-01-01.json").exists()
 
 
 class TestMultiAccountBqSchema:

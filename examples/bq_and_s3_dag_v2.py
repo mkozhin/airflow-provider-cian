@@ -18,12 +18,24 @@ DAG v2 (оптимизированный): сбор Cian Builder Reports → Big
 день нет вовсе. В отличие от v1/multi-account, здесь НЕТ отдельных mapped
 upload-тасков (GCS/BQ/S3 вызываются внутри ``process_date``), поэтому статус
 ``skipped`` тут не появляется никогда — даже когда пуст весь период.
+
+Локальные файлы: {BASE_DIR}/{DAG_ID}/adhoc_<owner>/{cabinet_id}/{run_id}/{date}.json
+(account_id здесь не задан, поэтому cabinet_id берётся из login коннектора).
+Оператор создаётся внутри таска и не принадлежит DAG, поэтому вместо dag_id он
+подставляет adhoc_<owner>; имя DAG попадает в путь через base_dir.
+<owner> — аргумент owner самого оператора (по умолчанию значение настройки
+[operators] default_owner, обычно airflow); owner из DEFAULT_ARGS сюда не попадает.
+cleanup удаляет все директории из путей, которые вернул process_date.
+
+В ключах GCS и S3 нет dag_id: каждой копии этого DAG нужны свои GCS_PREFIX и
+S3_PREFIX, иначе копии перезапишут объекты друг друга.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import shutil
 from datetime import date, timedelta
 
 from airflow.decorators import dag, task
@@ -38,6 +50,7 @@ from airflow_provider_cian.operators.builder_reports import CianBuilderReportsOp
 
 # ── Конфигурация ──────────────────────────────────────────────────────────────
 
+DAG_ID       = "cian_to_bq_and_s3_v2"
 CIAN_CONN_ID = "cian_default"
 BASE_DIR     = "/tmp/cian"
 
@@ -109,7 +122,7 @@ def date_range(date_from: str, date_to: str) -> list[str]:
 # ── DAG ───────────────────────────────────────────────────────────────────────
 
 @dag(
-    dag_id="cian_to_bq_and_s3_v2",
+    dag_id=DAG_ID,
     doc_md=__doc__,
     schedule=None,
     start_date=None,
@@ -165,7 +178,9 @@ def cian_to_bq_and_s3_v2():
             task_id="_collect",
             cian_conn_id=CIAN_CONN_ID,
             date=date,
-            base_dir=BASE_DIR,
+            # Оператор создан внутри таска: у него нет DAG, его сегмент пути —
+            # adhoc_<owner>. Чтобы DAG-и не делили папку, имя DAG задаётся здесь.
+            base_dir=os.path.join(BASE_DIR, DAG_ID),
             output_format="json",
         ).execute({"run_id": run_id or ""})
 
@@ -218,15 +233,11 @@ def cian_to_bq_and_s3_v2():
         return local_path
 
     @task(trigger_rule="all_done")
-    def cleanup(paths: list[str]) -> None:
-        if not paths:
-            return
-        run_dir = os.path.dirname(paths[0])
-        if not os.path.isdir(run_dir):
-            return
-        for fname in os.listdir(run_dir):
-            os.remove(os.path.join(run_dir, fname))
-        os.rmdir(run_dir)
+    def cleanup(paths: list[str] | None) -> None:
+        # paths равен None, если весь период пуст
+        for run_dir in {os.path.dirname(p) for p in paths or []}:
+            if os.path.isdir(run_dir):
+                shutil.rmtree(run_dir)
 
     # ── Execution & dependencies ──────────────────────────────────────────────
 

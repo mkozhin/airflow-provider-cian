@@ -90,19 +90,19 @@ def cleanup(items: list[dict] | None) -> None:
 - Modify: `examples/bq_and_s3_multi_account_dag.py`, `examples/bq_and_s3_dag.py`, `examples/bq_and_s3_dag_v2.py`
 - Modify: `tests/test_example_dag_multi_account.py`, `tests/test_example_dag_v1.py`, `tests/test_example_dag_v2.py` и structure-тесты примеров
 
-- [ ] multi-account: заменить `cleanup` на вариант из Technical Details и вызов на `cleanup(collected)`
-- [ ] v1 и v2: `cleanup` удаляет все папки из путей
-- [ ] v1 и multi-account: сделать `upload_gcs` прямым upstream для `cleanup`
-- [ ] v2: добавить `DAG_ID`, передать в оператор `base_dir=os.path.join(BASE_DIR, DAG_ID)`, пояснить это комментарием
-- [ ] тест v1 и v2: удаляются все папки из путей (две разные), соседняя чужая остаётся
-- [ ] тест v2: оператор получает `base_dir` с `DAG_ID`
-- [ ] обновить описание раскладки и схему зависимостей в docstring (GCS-путь не меняется)
-- [ ] docstring всех трёх примеров с загрузками: в ключах GCS и S3 нет `dag_id`, поэтому каждой копии DAG нужны свои `GCS_PREFIX` и `S3_PREFIX`
-- [ ] переписать `TestMultiAccountCleanup`: вызовы `cleanup(items)` без `cabinet_id`/`run_id`, без патча `BASE_DIR`
-- [ ] заменить `test_cleanup_sanitizes_run_id` тестом: удаляются все папки из `items` (две разные), соседняя чужая остаётся
-- [ ] тест: `None` и `[]` — `rmtree` не вызывается; несуществующая папка не вызывает ошибку, соседняя цела
-- [ ] тест связи: добавить `assert "upload_gcs" in cleanup_up` в `test_cleanup_is_downstream_of_loads` (`tests/test_example_dag_v1_structure.py`) и `test_cleanup_upstreams_stay_within_own_cabinet` (`tests/test_example_dag_multi_account_structure.py`, с учётом префикса группы); `trigger_rule` и остальные связи уже проверяются там же
-- [ ] прогнать тесты (включая v1/v2) — должны пройти до Task 3
+- [x] multi-account: заменить `cleanup` на вариант из Technical Details и вызов на `cleanup(collected)`
+- [x] v1 и v2: `cleanup` удаляет все папки из путей
+- [x] v1 и multi-account: сделать `upload_gcs` прямым upstream для `cleanup`
+- [x] v2: добавить `DAG_ID`, передать в оператор `base_dir=os.path.join(BASE_DIR, DAG_ID)`, пояснить это комментарием
+- [x] тест v1 и v2: удаляются все папки из путей (две разные), соседняя чужая остаётся
+- [x] тест v2: оператор получает `base_dir` с `DAG_ID`
+- [x] обновить описание раскладки и схему зависимостей в docstring (GCS-путь не меняется)
+- [x] docstring всех трёх примеров с загрузками: в ключах GCS и S3 нет `dag_id`, поэтому каждой копии DAG нужны свои `GCS_PREFIX` и `S3_PREFIX`
+- [x] переписать `TestMultiAccountCleanup`: вызовы `cleanup(items)` без `cabinet_id`/`run_id`, без патча `BASE_DIR`
+- [x] заменить `test_cleanup_sanitizes_run_id` тестом: удаляются все папки из `items` (две разные), соседняя чужая остаётся
+- [x] тест: `None` и `[]` — `rmtree` не вызывается; несуществующая папка не вызывает ошибку, соседняя цела
+- [x] тест связи: добавить `assert "upload_gcs" in cleanup_up` в `test_cleanup_is_downstream_of_loads` (`tests/test_example_dag_v1_structure.py`) и `test_cleanup_upstreams_stay_within_own_cabinet` (`tests/test_example_dag_multi_account_structure.py`, с учётом префикса группы); `trigger_rule` и остальные связи уже проверяются там же
+- [x] прогнать тесты (включая v1/v2) — должны пройти до Task 3
 
 ### Task 3: Документация
 

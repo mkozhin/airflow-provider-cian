@@ -2,9 +2,9 @@
 DAG: сбор Cian Builder Reports → BigQuery + S3-совместимое хранилище.
 
 Пайплайн (параллельно по датам):
-  ensure_gcs_bucket → collect → upload_gcs → load_bq   ↘
-                                                          cleanup
-                               upload_s3               ↗
+  collect ─┬─→ upload_gcs → load_bq      (ensure_gcs_bucket → upload_gcs)
+           └─→ upload_s3
+  upload_gcs, load_bq, upload_s3 → cleanup
 
 collect пишет JSONL за каждую дату локально.
 upload_gcs кладёт файл в GCS (промежуточное хранилище для BQ).
@@ -12,7 +12,15 @@ load_bq загружает из GCS в BigQuery (партиция table$YYYYMMDD
   Таблица создаётся автоматически (CREATE_IF_NEEDED) с партиционированием по `date` (DAY).
 upload_s3 кладёт файл в S3-совместимое хранилище в Hive-партиции:
   {S3_PREFIX}/_year={YYYY}/_month={MM}/_day={DD}/_date={YYYYMMDD}/{date}.json
-cleanup удаляет директорию запуска со всеми файлами после завершения всех загрузок.
+cleanup удаляет директории запуска (из путей, которые вернул collect) со всеми
+  файлами после завершения всех загрузок. upload_gcs — его прямой upstream: иначе
+  при падении одной mapped-загрузки load_bq сразу получает upstream_failed, и
+  cleanup мог бы удалить файлы, пока остальные загрузки их читают.
+
+Локальные файлы: {BASE_DIR}/{dag_id}/{cabinet_id}/{run_id}/{date}.json
+  (account_id здесь не задан, поэтому cabinet_id берётся из login коннектора).
+В ключах GCS и S3 нет dag_id: каждой копии этого DAG нужны свои GCS_PREFIX и
+S3_PREFIX, иначе копии перезапишут объекты друг друга.
 
 Пустой день: collect за день без данных возвращает None и не пишет XCom, поэтому
 mapped-таски заливки (upload_gcs/upload_s3/load_bq) разворачиваются только за дни
@@ -25,6 +33,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 from datetime import date, timedelta
 
 from airflow.decorators import dag, task
@@ -188,15 +197,10 @@ def cian_to_bq_and_s3():
 
     @task(trigger_rule="all_done")
     def cleanup(items: list[dict] | None) -> None:
-        items = list(items or [])
-        if not items:
-            return
-        run_dir = os.path.dirname(items[0]["path"])
-        if not os.path.isdir(run_dir):
-            return
-        for fname in os.listdir(run_dir):
-            os.remove(os.path.join(run_dir, fname))
-        os.rmdir(run_dir)
+        # items равен None, если весь период пуст
+        for run_dir in {os.path.dirname(it["path"]) for it in items or []}:
+            if os.path.isdir(run_dir):
+                shutil.rmtree(run_dir)
 
     # ── Operator definitions (partial — без вызова) ───────────────────────────
 
@@ -245,7 +249,7 @@ def cian_to_bq_and_s3():
     s3_done      = upload_s3.expand_kwargs(s3_params)
 
     bucket_ready >> gcs_done >> bq_done      # сначала бакет, потом загрузка, потом BQ
-    [bq_done, s3_done] >> cleanup(collected)  # папку удаляем после завершения всех загрузок
+    [gcs_done, bq_done, s3_done] >> cleanup(collected)  # папки удаляем после завершения всех загрузок
 
 
 cian_to_bq_and_s3()
